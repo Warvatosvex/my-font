@@ -8,11 +8,11 @@ android {
     namespace = "com.handkey.app"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.handkey.app"
+        applicationId = "com.handkey.keyboard"
         minSdk = 26
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "1.0"
+        versionName = "2.0"
     }
     signingConfigs {
         create("shared") {
@@ -23,9 +23,13 @@ android {
         }
     }
     buildTypes {
-        val key = signingConfigs.getByName(if (file("handkey.jks").exists()) "shared" else "debug")
+        val stable = file("handkey.jks").exists()
+        val key = signingConfigs.getByName(if (stable) "shared" else "debug")
         debug { signingConfig = key }
-        release { signingConfig = key }
+        release {
+            signingConfig = key
+            if (!stable && System.getenv("HANDKEY_FINAL") == null) applicationIdSuffix = ".test"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -42,4 +46,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core:1.13.1")
+    implementation("com.android.tools.build:apksig:8.7.3")
 }

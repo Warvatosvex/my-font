@@ -9,6 +9,7 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.BreakIterator
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -117,23 +118,20 @@ object Vec {
         return if (changed) out else src
     }
 
-    fun toJson(m: Map<Char, Glyph>): String {
-        val root = JSONObject()
-        for ((c, g) in m) root.put(c.toString(), JSONArray().also { arr ->
+    fun toObj(m: Map<String, Glyph>) = JSONObject().also { root ->
+        for ((c, g) in m) root.put(c, JSONArray().also { arr ->
             for (s in g.strokes) arr.put(JSONObject().put("w", r4(s.w)).put("p", JSONArray().also { a -> s.p.forEach { a.put(r4(it)) } }))
         })
-        return root.toString()
     }
 
-    fun fromJson(t: String): Map<Char, Glyph> {
-        val root = JSONObject(t)
-        val m = HashMap<Char, Glyph>()
+    fun fromObj(root: JSONObject): Map<String, Glyph> {
+        val m = HashMap<String, Glyph>()
         for (k in root.keys()) {
             val a = root.getJSONArray(k)
-            m[k[0]] = Glyph(List(a.length()) { i ->
+            m[k] = Glyph(List(a.length()) { i ->
                 val o = a.getJSONObject(i)
                 val p = o.getJSONArray("p")
-                Stroke(o.getDouble("w").toFloat(), FloatArray(p.length()) { p.getDouble(it).toFloat() })
+                Stroke(o.getDouble("w").toFloat(), FloatArray(p.length() / 2 * 2) { p.getDouble(it).toFloat() })
             })
         }
         return m
@@ -167,56 +165,136 @@ object Sym {
         }
     }
 
+    fun twins(c: Char): String = LAT.indices.filter { LAT[it] == c }.joinToString("") { CYR[it].toString() } + c
+
     fun groupOf(c: Char) = groups.indexOfFirst { canon(c) in it.chars }.coerceAtLeast(0)
 }
 
+object Emo {
+    val titles = listOf("Смайлы", "Жесты", "Сердечки", "Животные", "Еда", "Объекты")
+    val cats = listOf(
+        "😂 🤣 😀 😃 😄 😁 😆 😅 😊 😇 🙂 🙃 😉 😍 🥰 😘 😗 😚 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤔 🤐 🤨 😐 😑 😶 😏 😒 🙄 😬 😌 😔 😪 🤤 😴 😷 🤒 🤕 🤢 🤮 🤧 🥵 🥶 🥴 😵 🤯 🤠 🥳 😎 🤓 🧐 😕 😟 🙁 😮 😲 😳 🥺 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 👿 💀 💩 🤡 👻 👽 🤖",
+        "👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ ✋ 🤚 🖐️ 🖖 👋 🤏 👊 ✊ 🤛 🤜 👏 🙌 👐 🤲 🤝 🙏 ✍️ 💪 💅 🤳 👀 👁️ 👄 👂 👃 🧠 🙋 🤷 🤦 🙅 🙆 💁 🏃 💃 🕺",
+        "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 💋 💌 💯 💢 💥 💫 💦 💤",
+        "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🦋 🐌 🐞 🐜 🕷️ 🐢 🐍 🦎 🐙 🦑 🦀 🐠 🐬 🐳 🦈 🐘 🦒 🐇 🌵 🌲 🌴 🌱 🍀 🍁 🌹 🌸 🌻 🌞 🌙 ⭐ 🌈 ☁️ ❄️",
+        "🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🥦 🥒 🌶️ 🌽 🥕 🥔 🍞 🥐 🧀 🥚 🍳 🥓 🥩 🍗 🌭 🍔 🍟 🍕 🥪 🌮 🌯 🥗 🍝 🍜 🍲 🍣 🍱 🥟 🍤 🍙 🍦 🍩 🍪 🎂 🍰 🍫 🍬 🍭 🍿 ☕ 🍵 🥤 🍺 🍷 🍸 🍾",
+        "🔥 ✨ 🎉 🎊 🎁 🎈 🏆 🥇 ⚽ 🏀 🎮 🎲 🎯 🎸 🎹 🎤 🎧 🎬 🎨 📱 💻 ⌨️ 📷 📺 ⏰ ⏳ 💡 🔋 💰 💳 💎 🔧 🔨 🔑 🔒 🚗 🚕 🚌 🚲 🚀 ✈️ 🚢 🏠 🏖️ 🗺️ 📚 📖 ✏️ 📌 📎 ✂️ 📦 ✉️ 📞 🔔 ✅ ❌ ❗ ❓ ⚠️ ♻️ ➡️ ⬅️ 🇺🇦"
+    ).map { it.split(' ') }
+
+    fun clusters(t: String): List<String> {
+        if (t.all { it < '\u2000' && it !in '\u0300'..'\u036f' }) return t.map { it.toString() }
+        val b = BreakIterator.getCharacterInstance()
+        b.setText(t)
+        val out = ArrayList<String>()
+        var a = b.first()
+        while (true) {
+            val e = b.next()
+            if (e == BreakIterator.DONE) return out
+            out += t.substring(a, e)
+            a = e
+        }
+    }
+}
+
 object Store {
-    private val map = HashMap<Char, Glyph>()
+    private val letters = HashMap<String, Glyph>()
+    private val emoji = HashMap<String, Glyph>()
     private val io = Executors.newSingleThreadExecutor()
-    private var file: File? = null
+    private var dir: File? = null
     private lateinit var prefs: SharedPreferences
     val listeners = CopyOnWriteArraySet<() -> Unit>()
 
-    val count get() = map.size
-    operator fun get(c: Char): Glyph? = map[Sym.canon(c)]
+    private fun isLetter(k: String) = k.length == 1 && k[0] in Sym.all
+    private fun key(s: String): String = if (s.length == 1) Sym.canon(s[0]).toString() else s.replace("\uFE0F", "")
 
+    operator fun get(s: String): Glyph? = key(s).let { if (isLetter(it)) letters[it] else emoji[it] }
+    fun shown(s: String): Glyph? = key(s).let { if (isLetter(it)) letters[it] else if (myEmoji) emoji[it] else null }
+    fun lettersCopy(): Map<String, Glyph> = HashMap(letters)
+
+    var myEmoji = true
+        set(v) { field = v; prefs.edit().putBoolean("myEmoji", v).apply(); changed() }
     var theme: Int
         get() = prefs.getInt("theme", 0)
-        set(v) { prefs.edit().putInt("theme", v).apply(); notifyAllViews() }
+        set(v) { prefs.edit().putInt("theme", v).apply(); changed() }
     var lang: Int
         get() = prefs.getInt("lang", 0)
         set(v) = prefs.edit().putInt("lang", v).apply()
+    var overlay: Int
+        get() = prefs.getInt("overlay", 0)
+        set(v) { prefs.edit().putInt("overlay", v).apply(); changed() }
+    var overlayY: Int
+        get() = prefs.getInt("overlayY", -1)
+        set(v) = prefs.edit().putInt("overlayY", v).apply()
+    var clips: List<String>
+        get() = list("clips")
+        set(v) = prefs.edit().putString("clips", JSONArray(v).toString()).apply()
+    var recent: List<String>
+        get() = list("recentEmoji")
+        set(v) = prefs.edit().putString("recentEmoji", JSONArray(v).toString()).apply()
+
+    private fun list(k: String) = JSONArray(prefs.getString(k, "[]")).let { a -> List(a.length()) { a.getString(it) } }
+    fun addClip(t: String) { clips = (listOf(t) + clips.filter { it != t }).take(25) }
+    fun addRecent(e: String) { recent = (listOf(e) + recent.filter { it != e }).take(40) }
 
     fun init(ctx: Context) {
-        if (file != null) return
+        if (dir != null) return
         val app = ctx.applicationContext
         prefs = app.getSharedPreferences("handkey", Context.MODE_PRIVATE)
-        val f = File(app.filesDir, "glyphs.json")
-        file = f
+        dir = app.filesDir
+        load("glyphs.json", letters)
+        load("emoji.json", emoji)
+        myEmoji = prefs.getBoolean("myEmoji", true)
+    }
+
+    private fun load(name: String, into: HashMap<String, Glyph>) {
+        val f = File(dir, name)
         try {
-            if (f.exists() || File(f.path + ".bak").exists()) map.putAll(Vec.fromJson(String(AtomicFile(f).readFully())))
+            if (f.exists() || File(f.path + ".bak").exists()) into.putAll(Vec.fromObj(JSONObject(String(AtomicFile(f).readFully()))))
         } catch (e: Exception) {
-            f.renameTo(File(app.filesDir, "glyphs-broken.json"))
+            f.renameTo(File(dir, "broken-$name"))
         }
     }
 
-    fun put(c: Char, strokes: List<Stroke>) {
-        val k = Sym.canon(c)
-        if (strokes.isEmpty()) map.remove(k) else map[k] = Glyph(strokes)
-        val snap = HashMap(map)
-        val f = file
-        if (f != null) io.execute {
-            val a = AtomicFile(f)
+    private fun save(name: String, m: Map<String, Glyph>) {
+        val d = dir ?: return
+        val snap = HashMap(m)
+        io.execute {
+            val a = AtomicFile(File(d, name))
             val o = a.startWrite()
             try {
-                o.write(Vec.toJson(snap).toByteArray())
+                o.write(Vec.toObj(snap).toString().toByteArray())
                 a.finishWrite(o)
             } catch (e: Exception) { a.failWrite(o) }
         }
-        notifyAllViews()
     }
 
-    private fun notifyAllViews() = listeners.forEach { it() }
+    fun put(s: String, strokes: List<Stroke>) = putAll(mapOf(s to Glyph(strokes)))
+
+    fun putAll(m: Map<String, Glyph>) {
+        for ((s, g) in m) {
+            val k = key(s)
+            val to = if (isLetter(k)) letters else emoji
+            if (g.strokes.isEmpty()) to.remove(k) else to[k] = g
+        }
+        if (m.keys.any { isLetter(key(it)) }) save("glyphs.json", letters)
+        if (m.keys.any { !isLetter(key(it)) }) save("emoji.json", emoji)
+        changed()
+    }
+
+    fun exportJson(): String = JSONObject().put("app", "handkey").put("v", 1)
+        .put("letters", Vec.toObj(letters)).put("emoji", Vec.toObj(emoji)).toString()
+
+    fun importJson(t: String): Int {
+        val o = JSONObject(t)
+        val m = if (o.has("letters") || o.has("emoji"))
+            Vec.fromObj(o.optJSONObject("letters") ?: JSONObject()) + Vec.fromObj(o.optJSONObject("emoji") ?: JSONObject())
+        else Vec.fromObj(o)
+        val ok = m.filter { it.value.strokes.isNotEmpty() }
+        if (ok.isNotEmpty()) putAll(ok)
+        return ok.size
+    }
+
+    private fun changed() = listeners.forEach { it() }
 }
 
 class Ink {
@@ -230,48 +308,57 @@ class Ink {
 
     fun color(c: Int) { stroke.color = c; text.color = c }
 
-    fun advance(c: Char, box: Float): Float {
-        if (c == ' ') return box * .24f
-        val g = Store[c]
+    var mine = false
+    private fun glyph(s: String) = if (mine) Store[s] else Store.shown(s)
+
+    fun advance(c: String, box: Float): Float {
+        if (c == " ") return box * .24f
+        val g = glyph(c)
         if (g != null) return (g.width + .07f) * box
         text.textSize = box * FALLBACK
-        return text.measureText(c.toString()) + box * .02f
+        return text.measureText(c) + box * .02f
     }
 
-    fun draw(cv: Canvas, c: Char, x: Float, base: Float, box: Float): Float {
+    fun draw(cv: Canvas, c: String, x: Float, base: Float, box: Float): Float {
         val adv = advance(c, box)
-        if (c == ' ') return adv
-        val g = Store[c]
+        if (c == " ") return adv
+        val g = glyph(c)
         if (g != null) g.draw(cv, x + (.035f - g.left) * box, base - BASE * box, box, stroke)
-        else cv.drawText(c.toString(), x + box * .01f, base, text)
+        else cv.drawText(c, x + box * .01f, base, text)
         return adv
     }
 
-    fun centered(cv: Canvas, c: Char, cx: Float, cy: Float, cap: Float, maxW: Float) {
+    fun line(cv: Canvas, t: List<String>, x: Float, base: Float, box: Float) {
+        var p = x
+        for (c in t) p += draw(cv, c, p, base, box)
+    }
+
+    fun centered(cv: Canvas, c: String, cx: Float, cy: Float, cap: Float, maxW: Float) {
         var box = cap / (BASE - TOP)
         val a = advance(c, box)
         if (a > maxW) box *= maxW / a
         draw(cv, c, cx - advance(c, box) / 2, cy + box * (BASE - TOP) / 2, box)
     }
 
-    fun wrap(t: String, box: Float, maxW: Float): List<String> {
-        val lines = ArrayList<String>()
+    fun wrap(t: String, box: Float, maxW: Float): List<List<String>> {
+        val lines = ArrayList<List<String>>()
         for (para in t.split('\n')) {
-            var line = StringBuilder()
+            var line = ArrayList<String>()
             var w = 0f
             for (word in para.split(' ')) {
-                val ww = word.sumOf { advance(it, box).toDouble() }.toFloat()
-                val sp = if (line.isEmpty()) 0f else advance(' ', box)
+                val cl = Emo.clusters(word)
+                val ww = cl.sumOf { advance(it, box).toDouble() }.toFloat()
+                val sp = if (line.isEmpty()) 0f else advance(" ", box)
                 if (line.isNotEmpty() && w + sp + ww > maxW) {
-                    lines += line.toString(); line = StringBuilder(); w = 0f
-                } else if (sp > 0f) { line.append(' '); w += sp }
-                for (ch in word) {
+                    lines += line; line = ArrayList(); w = 0f
+                } else if (sp > 0f) { line += " "; w += sp }
+                for (ch in cl) {
                     val a = advance(ch, box)
-                    if (w + a > maxW && line.isNotEmpty()) { lines += line.toString(); line = StringBuilder(); w = 0f }
-                    line.append(ch); w += a
+                    if (w + a > maxW && line.isNotEmpty()) { lines += line; line = ArrayList(); w = 0f }
+                    line += ch; w += a
                 }
             }
-            lines += line.toString()
+            lines += line
         }
         return lines
     }
@@ -318,5 +405,9 @@ object Icons {
     const val ENTER = "M 20 6 L 20 13 L 5 13 M 9 9 L 5 13 L 9 17"
     const val SEARCH = "M 11 4 C 20 4 20 17.5 11 17.5 C 2 17.5 2 4 11 4 Z M 16 16 L 20.5 20.5"
     const val NEXT = "M 4 12 L 20 12 M 14 6 L 20 12 L 14 18"
+    const val CLIP = "M 8.5 5 L 5 5 L 5 21 L 19 21 L 19 5 L 15.5 5 M 8.5 3 L 15.5 3 L 15.5 7 L 8.5 7 Z M 8.5 12 L 15.5 12 M 8.5 16 L 13 16"
+    const val SMILE = "M 12 3 C 24 3 24 21 12 21 C 0 21 0 3 12 3 Z M 8.8 9.2 L 8.8 10 M 15.2 9.2 L 15.2 10 M 8 14 C 9.5 17.5 14.5 17.5 16 14"
+    const val CLOCK = "M 12 3 C 24 3 24 21 12 21 C 0 21 0 3 12 3 Z M 12 7.5 L 12 12 L 15.5 14"
+    const val GEAR = "M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 20 17 M 9 5 L 9 9 M 15 10 L 15 14 M 8 15 L 8 19"
     const val DOWN = "M 5 9 L 12 16 L 19 9"
 }

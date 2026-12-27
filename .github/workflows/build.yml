@@ -8,20 +8,26 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # Optional repository secret: base64 of handkey.jks. Without it the build is a separate ".test" app.
+      HANDKEY_JKS: ${{ secrets.HANDKEY_JKS }}
     steps:
       - uses: actions/checkout@v6
-      - name: Unpack project archive if it was uploaded as zip
-        run: if [ ! -f settings.gradle.kts ]; then unzip -oq HandKey*.zip -x '.github/*'; fi
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+      - name: Signing key
+        id: key
+        run: |
+          if [ -n "$HANDKEY_JKS" ]; then echo "$HANDKEY_JKS" | base64 -d > app/handkey.jks; fi
+          if [ -f app/handkey.jks ]; then echo "name=HandKey-APK" >> "$GITHUB_OUTPUT"; else echo "name=HandKey-APK-test" >> "$GITHUB_OUTPUT"; fi
       - name: Build
         run: sh ./gradlew :app:assembleRelease --no-daemon --stacktrace
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk HandKey.apk
       - uses: actions/upload-artifact@v6
         with:
-          name: HandKey-APK
+          name: ${{ steps.key.outputs.name }}
           path: HandKey.apk
           if-no-files-found: error

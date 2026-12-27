@@ -1,14 +1,23 @@
 package com.handkey.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,6 +49,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -50,6 +60,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,12 +85,16 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Scheme = darkColorScheme(
     primary = Color(0xFFFFC46B), onPrimary = Color(0xFF2A1B00),
@@ -172,12 +188,15 @@ fun Icon24(d: String, color: Color, size: Dp = 24.dp) {
 
 @Composable
 fun App(tab: Int, setTab: (Int) -> Unit, version: Int, status: Int, activate: () -> Unit) {
-    var sym by rememberSaveable { mutableStateOf('A') }
-    val histories = remember { HashMap<Char, History>() }
+    var sym by rememberSaveable { mutableStateOf("A") }
+    var emo by rememberSaveable { mutableStateOf("😂") }
+    var drawEmoji by rememberSaveable { mutableStateOf(false) }
+    var fontDialog by remember { mutableStateOf(false) }
+    val histories = remember { HashMap<String, History>() }
     Scaffold(
         bottomBar = {
             NavigationBar {
-                listOf("Редактор" to Icons.EDIT, "Живое превью" to Icons.EYE).forEachIndexed { i, (name, icon) ->
+                listOf("Редактор" to Icons.EDIT, "Превью" to Icons.EYE, "Настройки" to Icons.GEAR).forEachIndexed { i, (name, icon) ->
                     NavigationBarItem(
                         selected = tab == i,
                         onClick = { setTab(i) },
@@ -189,43 +208,64 @@ fun App(tab: Int, setTab: (Int) -> Unit, version: Int, status: Int, activate: ()
         }
     ) { pad ->
         Crossfade(tab, Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize(), label = "tab") {
-            if (it == 0) Editor(sym, { c -> sym = c }, histories, version) else Preview(version, status, activate)
+            when (it) {
+                0 -> Editor(if (drawEmoji) emo else sym, { c -> if (drawEmoji) emo = c else sym = c }, drawEmoji, { d -> drawEmoji = d }, histories, version) { fontDialog = true }
+                1 -> Preview(version, status, activate)
+                else -> SettingsTab(histories) { fontDialog = true }
+            }
         }
     }
+    if (fontDialog) FontDialog { fontDialog = false }
 }
 
 @Composable
-fun Editor(sym: Char, setSym: (Char) -> Unit, histories: HashMap<Char, History>, version: Int) {
+fun Editor(
+    sym: String, setSym: (String) -> Unit, emoji: Boolean, setEmoji: (Boolean) -> Unit,
+    histories: HashMap<String, History>, version: Int, font: () -> Unit
+) {
     val h = histories.getOrPut(sym) { History(Store[sym]?.strokes ?: emptyList()) }
     var width by rememberSaveable { mutableFloatStateOf(.065f) }
     var eraser by rememberSaveable { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
-    val gi = Sym.groupOf(sym)
-    val group = Sym.groups[gi]
-    val done = remember(version) { Sym.all.count { Store[it] != null } }
+    val groups = remember(emoji) { if (emoji) Emo.cats else Sym.groups.map { g -> g.chars.map { it.toString() } } }
+    val gi = remember(sym, emoji) { groups.indexOfFirst { sym in it }.coerceAtLeast(0) }
+    val group = groups[gi]
+    val total = remember(emoji) { groups.sumOf { it.size } }
+    val done = remember(version, emoji) { groups.sumOf { g -> g.count { Store[it] != null } } }
 
-    Column(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Мой почерк", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("$done из ${Sym.all.length}", color = scheme.primary, fontSize = 15.sp)
+    Column(Modifier.fillMaxSize().padding(top = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            FilterChip(selected = !emoji, onClick = { setEmoji(false) }, label = { Text("Буквы") })
+            FilterChip(selected = emoji, onClick = { setEmoji(true) }, label = { Text("Мои смайлики") })
+            Spacer(Modifier.weight(1f))
+            Text("$done из $total", color = scheme.primary, fontSize = 14.sp)
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(Sym.groups) { g ->
-                FilterChip(selected = g === group, onClick = { setSym(g.chars.firstOrNull { Store[it] == null } ?: g.chars[0]) }, label = { Text(g.title) })
+            items(groups.indices.toList()) { i ->
+                FilterChip(
+                    selected = i == gi, onClick = { setSym(groups[i].firstOrNull { Store[it] == null } ?: groups[i][0]) },
+                    label = { Text(if (emoji) Emo.titles[i] else Sym.groups[i].title) }
+                )
             }
         }
         val list = rememberLazyListState()
-        LaunchedEffect(sym) { list.animateScrollToItem((group.chars.indexOf(sym) - 2).coerceAtLeast(0)) }
+        LaunchedEffect(sym) { list.animateScrollToItem((group.indexOf(sym) - 2).coerceAtLeast(0)) }
         LazyRow(state = list, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(group.chars.toList()) { c -> Cell(c, c == sym, version) { setSym(c) } }
+            items(group) { c -> Cell(c, c == sym, version) { setSym(c) } }
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-            Board(sym, h, width, eraser)
+            Board(sym, h, width, eraser, emoji)
         }
-        Text(
-            "Работает сразу на: ${group.langs}  ·  сохраняется само", color = scheme.onSurfaceVariant, fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp)
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Text(
+                if (emoji) "Необязательно: без рисунка работает обычный смайлик" else "Работает сразу на: ${Sym.groups[gi].langs}",
+                color = scheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.weight(1f)
+            )
+            Text(
+                "Установить как шрифт системы (Samsung)", color = scheme.primary, fontSize = 12.sp,
+                modifier = Modifier.weight(1f).clip(Small).background(scheme.surfaceContainer).clickable(onClick = font).padding(8.dp)
+            )
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             fun save() = Store.put(sym, h.cur)
             val m = Modifier.weight(1f)
@@ -236,20 +276,17 @@ fun Editor(sym: Char, setSym: (Char) -> Unit, histories: HashMap<Char, History>,
             Tool(Icons.TRASH, "Стереть", false, h.cur.isNotEmpty(), m) { h.commit(h.cur, emptyList()); save() }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(36.dp)) { drawCircle(scheme.primary, radius = width * 130.dp.toPx()) }
-            }
+            Canvas(Modifier.size(36.dp)) { drawCircle(scheme.primary, radius = width * 130.dp.toPx()) }
             Slider(value = width, onValueChange = { width = it }, valueRange = .02f..0.12f, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-            Button(onClick = { setSym(next(sym)) }, shape = Small) { Text("Дальше") }
+            Button(onClick = { setSym(next(sym, groups.flatten())) }, shape = Small) { Text("Дальше") }
         }
     }
 }
 
-private fun next(c: Char): Char {
-    val a = Sym.all
+private fun next(c: String, a: List<String>): String {
     val i = a.indexOf(c)
-    for (k in 1 until a.length) a[(i + k) % a.length].let { if (Store[it] == null) return it }
-    return a[(i + 1) % a.length]
+    for (k in 1 until a.size) a[(i + k) % a.size].let { if (Store[it] == null) return it }
+    return a[(i + 1) % a.size]
 }
 
 @Composable
@@ -267,9 +304,9 @@ fun Tool(icon: String, name: String, active: Boolean, enabled: Boolean, modifier
 }
 
 @Composable
-fun Cell(c: Char, selected: Boolean, version: Int, onClick: () -> Unit) {
+fun Cell(c: String, selected: Boolean, version: Int, onClick: () -> Unit) {
     val s = MaterialTheme.colorScheme
-    val ink = remember { Ink() }
+    val ink = remember { Ink().apply { mine = true } }
     val sc by animateFloatAsState(if (selected) 1f else .92f, label = "cell")
     val line by animateColorAsState(if (selected) s.primary else Color.Transparent, label = "line")
     val drawn = remember(version, c) { Store[c] != null }
@@ -284,7 +321,7 @@ fun Cell(c: Char, selected: Boolean, version: Int, onClick: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-fun Board(sym: Char, h: History, width: Float, eraser: Boolean) {
+fun Board(sym: String, h: History, width: Float, eraser: Boolean, emoji: Boolean) {
     val s = MaterialTheme.colorScheme
     val ink = remember { Ink() }
     val live = remember(sym) { ArrayList<Float>() }
@@ -329,21 +366,25 @@ fun Board(sym: Char, h: History, width: Float, eraser: Boolean) {
         val k = size.width
         fun guide(y: Float, c: Color, solid: Boolean) =
             drawLine(c, Offset(0f, y * k), Offset(k, y * k), 1.5.dp.toPx(), pathEffect = if (solid) null else dash)
-        guide(Ink.TOP, s.outline, false)
-        guide(Ink.MID, s.outlineVariant, false)
-        guide(Ink.BASE, s.primary.copy(alpha = .55f), true)
+        if (!emoji) {
+            guide(Ink.TOP, s.outline, false)
+            guide(Ink.MID, s.outlineVariant, false)
+            guide(Ink.BASE, s.primary.copy(alpha = .55f), true)
+        }
         drawIntoCanvas {
             val cv = it.nativeCanvas
             ink.text.color = s.onSurface.copy(alpha = if (h.cur.isEmpty()) .13f else .05f).toArgb()
             ink.text.textSize = k * Ink.FALLBACK
-            cv.drawText(sym.toString(), (k - ink.text.measureText(sym.toString())) / 2, Ink.BASE * k, ink.text)
+            cv.drawText(sym, (k - ink.text.measureText(sym)) / 2, Ink.BASE * k, ink.text)
             ink.text.color = s.onSurfaceVariant.toArgb()
             ink.text.textSize = 11.sp.toPx()
             val x = 12.dp.toPx()
             val up = 5.dp.toPx()
-            cv.drawText("верх", x, Ink.TOP * k - up, ink.text)
-            cv.drawText("середина", x, Ink.MID * k - up, ink.text)
-            cv.drawText("база", x, Ink.BASE * k - up, ink.text)
+            if (!emoji) {
+                cv.drawText("верх", x, Ink.TOP * k - up, ink.text)
+                cv.drawText("середина", x, Ink.MID * k - up, ink.text)
+                cv.drawText("база", x, Ink.BASE * k - up, ink.text)
+            }
             ink.stroke.color = s.onSurface.toArgb()
             glyph.draw(cv, 0f, 0f, k, ink.stroke)
             if (tick >= 0 && live.isNotEmpty()) {
@@ -366,10 +407,7 @@ fun HandText(text: String, box: Dp, version: Int, color: Color = MaterialTheme.c
         Canvas(Modifier.fillMaxWidth().height(box * (lines.size * .95f + .1f))) {
             ink.color(color.toArgb())
             drawIntoCanvas {
-                lines.forEachIndexed { i, l ->
-                    var x = 0f
-                    for (c in l) x += ink.draw(it.nativeCanvas, c, x, b * (i * .95f + .75f), b)
-                }
+                lines.forEachIndexed { i, l -> ink.line(it.nativeCanvas, l, 0f, b * (i * .95f + .75f), b) }
             }
         }
     }
@@ -421,13 +459,139 @@ fun Preview(version: Int, status: Int, activate: () -> Unit) {
         Panel("Русский") { HandText("Съешь ещё этих мягких французских булок, да выпей чаю!", 42.dp, version) }
         Panel("Українська") { HandText("Щастям б'єш жук їх глицю в фон й ґедзь пріч.", 42.dp, version) }
         Panel("English") { HandText("The quick brown fox jumps over the lazy dog, 0123456789", 42.dp, version) }
-        Panel("Тема клавиатуры") {
-            var theme by remember { mutableIntStateOf(Store.theme) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Как в системе", "Тёмная", "Светлая").forEachIndexed { i, n ->
-                    FilterChip(selected = theme == i, onClick = { theme = i; Store.theme = i }, label = { Text(n) })
+    }
+}
+
+private fun toast(ctx: Context, t: String) = Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
+
+@Composable
+fun Choice(names: List<String>, start: Int, set: (Int) -> Unit) {
+    var cur by remember { mutableIntStateOf(start) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        names.forEachIndexed { i, n -> FilterChip(selected = cur == i, onClick = { cur = i; set(i) }, label = { Text(n) }) }
+    }
+}
+
+@Composable
+fun Note(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+
+@Composable
+fun Act(t: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Button(
+        onClick = onClick, enabled = enabled, shape = Small, modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = s.surfaceVariant, contentColor = s.onSurface)
+    ) { Text(t) }
+}
+
+@Composable
+fun SettingsTab(histories: HashMap<String, History>, font: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val s = MaterialTheme.colorScheme
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) toast(ctx, if (runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Store.exportJson().toByteArray()) } }.isSuccess) "Копия сохранена" else "Не удалось сохранить")
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) toast(ctx, runCatching { Store.importJson(ctx.contentResolver.openInputStream(uri)!!.use { String(it.readBytes()) }) }
+            .fold({ histories.clear(); "Восстановлено рисунков: $it" }, { "Это не резервная копия «Мой почерк»" }))
+    }
+    var sheet by rememberSaveable { mutableIntStateOf(0) }
+    var report by remember { mutableStateOf("") }
+    val shot = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            report = "Читаю скриншот…"
+            val res = withContext(Dispatchers.Default) { runCatching { readShot(ctx, uri, Trace.sheets[sheet]) }.getOrNull() }
+            report = when {
+                res == null -> "Не удалось открыть картинку"
+                res.error != null -> res.error
+                else -> {
+                    Store.putAll(res.found)
+                    histories.clear()
+                    val n = sheet + 1
+                    if (sheet < Trace.sheets.size - 1) sheet++
+                    "Набор $n: перенесено ${res.found.size}, не были нарисованы ${res.skipped}"
                 }
             }
         }
     }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Panel("Перенос почерка из первой версии") {
+            Note("1. Скопируй набор.\n2. В старом «Мой почерк» открой «Живое превью», вставь набор в пустое поле «Попробуй» и скрой клавиатуру.\n3. Когда под полем видны все буквы, сделай скриншот.\n4. Выбери его здесь. Повтори для каждого набора.")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = false, onClick = { sheet = (sheet + Trace.sheets.size - 1) % Trace.sheets.size }, label = { Text("‹") })
+                Text("Набор ${sheet + 1} из ${Trace.sheets.size}", modifier = Modifier.weight(1f))
+                FilterChip(selected = false, onClick = { sheet = (sheet + 1) % Trace.sheets.size }, label = { Text("›") })
+            }
+            Text(Trace.sheets[sheet], color = s.primary, fontSize = 15.sp)
+            Act("Скопировать набор") {
+                ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("set", Trace.sheets[sheet]))
+                report = "Набор ${sheet + 1} скопирован"
+            }
+            Act("Выбрать скриншот") { shot.launch("image/*") }
+            if (report.isNotEmpty()) Text(report, color = s.primary, fontSize = 14.sp)
+        }
+        Panel("Резервная копия (буквы и смайлики)") {
+            Act("Сохранить в файл") { save.launch("my-handwriting.json") }
+            Act("Восстановить из файла") { open.launch(arrayOf("*/*")) }
+        }
+        Panel("Плашка с моим почерком над чужими полями") {
+            Choice(listOf("Выкл", "В поиске", "Везде"), Store.overlay) {
+                Store.overlay = it
+                if (it > 0 && !Settings.canDrawOverlays(ctx))
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName)))
+            }
+            Note("Перетаскивай плашку вверх и вниз, место запомнится. Если Android не даёт включить разрешение: Настройки → Приложения → Мой почерк 2 → ⋮ → «Разрешить ограниченные настройки».")
+        }
+        Panel("Смайлики") { Choice(listOf("Обычные", "Мои"), if (Store.myEmoji) 1 else 0) { Store.myEmoji = it == 1 } }
+        Panel("Тема клавиатуры") { Choice(listOf("Системная", "Тёмная", "Светлая"), Store.theme) { Store.theme = it } }
+        Panel("Шрифт системы") { Act("Установить как шрифт системы (Samsung)", onClick = font) }
+    }
+}
+
+private fun readShot(ctx: Context, uri: Uri, text: String): Trace.Sheet {
+    val bmp = ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
+    val px = IntArray(bmp.width * bmp.height)
+    bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1 }
+    return Trace.read(px, bmp.width, bmp.height, ctx.resources.displayMetrics.density, text) { c, box ->
+        val b = Bitmap.createBitmap(box * 2, box, Bitmap.Config.ARGB_8888)
+        paint.textSize = box * Ink.FALLBACK
+        android.graphics.Canvas(b).drawText(c, box * .2f, box * Ink.BASE, paint)
+        val q = IntArray(box * 2 * box)
+        b.getPixels(q, 0, box * 2, 0, 0, box * 2, box)
+        Trace.Mask(box * 2, box, BooleanArray(q.size) { q[it] ushr 24 > 127 })
+    }
+}
+
+@Composable
+fun FontDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val ttf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("font/ttf")) { uri ->
+        if (uri != null) toast(ctx, if (runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(FontKit.ttf()) } }.isSuccess) "Шрифт сохранён" else "Не удалось сохранить")
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Шрифт системы Samsung") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Note("Нарисованные буквы станут шрифтом MyHand. Чего нет, телефон покажет обычным шрифтом.")
+                Act(if (busy) "Собираю…" else "1. Собрать и установить", !busy) {
+                    busy = true
+                    scope.launch {
+                        runCatching { FontKit.install(ctx, withContext(Dispatchers.IO) { FontKit.buildApk(ctx) }) }
+                            .onFailure { toast(ctx, "Не получилось: ${it.message}") }
+                        busy = false
+                    }
+                }
+                Act("2. Открыть настройки экрана") { runCatching { ctx.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } }
+                Note("Дальше: Размер и стиль шрифта → Стиль шрифта → MyHand.")
+                Note("Пишет «шрифт не поддерживается»? На One UI 8.5 и новее Samsung принимает только шрифты со своей подписью или подписью Monotype, без root это не обойти. На старых версиях до One UI 8 помогал способ через копию Samsung Sans в Samsung Cloud: для него нужен .ttf и zFont 3.")
+                Act("Сохранить .ttf") { ttf.launch("MyHand.ttf") }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Закрыть") } }
+    )
 }
