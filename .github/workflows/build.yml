@@ -1,0 +1,27 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Unpack project archive if it was uploaded as zip
+        run: if [ ! -f settings.gradle.kts ]; then unzip -oq HandKey*.zip -x '.github/*'; fi
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build
+        run: sh ./gradlew :app:assembleRelease --no-daemon --stacktrace
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk HandKey.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: HandKey-APK
+          path: HandKey.apk
+          if-no-files-found: error
