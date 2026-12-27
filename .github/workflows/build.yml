@@ -2,13 +2,17 @@ name: Build APK
 
 on:
   push:
+    branches: [build-v2]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     env:
+      HANDKEY_FINAL: 1
       # Optional repository secret: base64 of handkey.jks. Without it the build is a separate ".test" app.
       HANDKEY_JKS: ${{ secrets.HANDKEY_JKS }}
     steps:
@@ -31,3 +35,7 @@ jobs:
           name: ${{ steps.key.outputs.name }}
           path: HandKey.apk
           if-no-files-found: error
+      - name: Hand over APK
+        run: |
+          mkdir out && cp HandKey.apk out/ && cd out && git init -q -b apk-out && git add . && git -c user.name=ci -c user.email=ci@local commit -qm apk
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" apk-out
