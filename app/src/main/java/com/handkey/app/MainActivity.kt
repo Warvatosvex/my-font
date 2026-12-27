@@ -61,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -282,6 +283,7 @@ fun Cell(c: Char, selected: Boolean, version: Int, onClick: () -> Unit) {
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun Board(sym: Char, h: History, width: Float, eraser: Boolean) {
     val s = MaterialTheme.colorScheme
     val ink = remember { Ink() }
